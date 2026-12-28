@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Atomik Sistem v2.1</title>
+  <title>Atomik Sistem v2.2</title>
 
   <!-- iPhone & Mac PWA Meta Etiketleri -->
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -104,7 +104,7 @@
         </div>
         <div>
           <div class="text-sm font-semibold tracking-tight">Atomik Sistem</div>
-          <div class="text-[11px] text-muted">v2.1 • Kişisel Sistem</div>
+          <div class="text-[11px] text-muted">v2.2 • Kişisel Sistem</div>
         </div>
       </div>
     </div>
@@ -132,7 +132,7 @@
         <div class="w-7 h-7 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-bold text-xs">
           A
         </div>
-        <span class="text-sm font-semibold tracking-tight">Atomik Sistem <span class="text-[10px] text-muted font-normal">v2.1</span></span>
+        <span class="text-sm font-semibold tracking-tight">Atomik Sistem <span class="text-[10px] text-muted font-normal">v2.2</span></span>
       </div>
       <button type="button" onclick="navigate('sync')" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg surface-card text-[11px]">
         <span id="mobile-sync-dot" class="w-2 h-2 rounded-full bg-zinc-500"></span>
@@ -151,13 +151,17 @@
   <!-- TOAST BİLDİRİM ALANI -->
   <div id="toast-container" class="fixed bottom-24 md:bottom-6 right-4 left-4 md:left-auto z-50 flex flex-col items-center md:items-end gap-2 pointer-events-none"></div>
 
+  <!-- GİZLİ JSON İÇE AKTARMA INPUTU -->
+  <input id="json-import-input" type="file" accept="application/json,.json" class="hidden" onchange="handleImportJsonFile(event)" />
+
   <script>
     // =========================================================================
-    // 1. SABİTLER, RENK PALETİ VE VARSAYILAN VERİ YAPISI
+    // 1. SABİTLER, RENK PALETİ VE DEPOLAMA ANAHTARLARI
     // =========================================================================
     const DATA_KEY = 'atomik_sistem_v2';
-    const LEGACY_KEYS = ['atomik_sistem_data_v1', 'atomik_sistem_v1', 'atomikSistemData'];
-    const SYNC_KEY = 'atomik_sistem_gist_cfg_v1';
+    const LEGACY_DATA_KEYS = ['atomik_sistem_data', 'atomikSistemData', 'atomik_sistem_data_v1', 'atomik_sistem_v1'];
+    const SYNC_KEY = 'atomik_gist_config';
+    const LEGACY_SYNC_KEYS = ['atomik_sistem_gist_cfg_v1'];
     const GIST_FILENAME = 'atomik-sistem-data.json';
 
     const ACCENTS = [
@@ -170,128 +174,261 @@
     ];
 
     const CONTEXT_TAGS = ['Her Gün', 'İş Günü', 'Okul Günü', 'Boş Gün'];
-    const SCORECARD_SLOTS = ['Sabah', 'Öğle', 'Akşam', 'Gece', 'İş Günü', 'Okul Günü', 'Boş Gün', 'Sınav/Ödev'];
+    const SCORECARD_SLOTS = ['Sabah', 'Öğle', 'Akşam', 'Gece', 'İş Günü', 'Okul Günü', 'Boş Gün'];
 
     const COMMON_EMOTIONS = ['Yorgun', 'Stresli', 'Sıkılmış', 'Ödül Arayışı', 'Kaygılı', 'Kaçış'];
     const COMMON_LOCATIONS = ['Yatak', 'Masa', 'Koltuk', 'Mutfak', 'Kafe / Dışarı'];
     const COMMON_TIMES = ['Sabah', 'Öğle', 'Akşam', 'Gece', 'Gece Yarısı'];
 
-    // Boş veri şablonu
-    function createEmptyData() {
+    // =========================================================================
+    // 2. KAPSAMLI VERİ NORMALİZASYONU (v1 / v2 GERİYE DÖNÜK UYUMLULUK)
+    // =========================================================================
+    function createEmptyState() {
       return {
         updatedAt: Date.now(),
-        identities: [],      // { id, name, note, color }
-        scorecard: [],       // { id, slot, title, rating: '+'|'='|'-' }
-        habits: [],          // { id, identityId, context, fullTitle, microTitle, trigger, friction }
-        badHabits: [],       // { id, title, costNote, triggers, alternative }
-        votes: [],           // { id, date: 'YYYY-MM-DD', habitId, identityId, mode: 'full'|'micro', ts }
-        cravings: [],        // { id, date: 'YYYY-MM-DD', badHabitId, badHabitTitle, outcome: 'resisted'|'slipped', emotion, location, time, ts }
+        identities: [],      // { id, name, why, color, votes }
+        scorecard: [],       // { id, time, text, rating, note }
+        habits: [],          // { id, identityId, context, name, twoMin, trigger, friction }
+        badHabits: [],       // { id, name, cost, triggers, alt }
+        votes: [],           // { id, date: 'YYYY-MM-DD', habitId, identityId, mode: 'full'|'twoMin', ts }
+        cravings: [],        // { id, date: 'YYYY-MM-DD', badHabitId, badHabitTitle, resisted: boolean, emotion, location, time, ts }
         willpowerScore: 0,   // Bağımsız Özdeğer / İrade Puanı
         reviews: []          // { id, version: 2, date, dateRange, q1, q2, q3, q4, snapshot }
       };
     }
 
-    // Eski sürümlerden gelen verileri yeni şemaya güvenle dönüştürür
-    function migrateData(raw) {
-      const base = createEmptyData();
+    function normalizeRatingValue(rawVal) {
+      const val = String(rawVal ?? '=').trim().toLowerCase();
+      if (['+', 'good', 'positive', 'iyi', 'plus', '1'].includes(val)) return '+';
+      if (['-', 'bad', 'negative', 'kotu', 'kötü', 'minus', '-1'].includes(val)) return '-';
+      return '=';
+    }
+
+    function findFallbackString(item, excludedKeys) {
+      if (!item || typeof item !== 'object') return '';
+      for (const [k, v] of Object.entries(item)) {
+        if (excludedKeys.includes(k)) continue;
+        if (typeof v === 'string' && v.trim().length > 0) {
+          return v.trim();
+        }
+      }
+      return '';
+    }
+
+    /**
+     * Hem localStorage yüklemesinde hem de GitHub Gist'ten çekme işleminden hemen sonra
+     * çalışır. Hiçbir bilinmeyen alanı silmeden tüm eski v1/v2 alan adlarını standartlaştırır.
+     */
+    function normalizeState(raw) {
+      const base = createEmptyState();
       if (!raw || typeof raw !== 'object') return base;
 
-      base.updatedAt = raw.updatedAt || Date.now();
-      base.identities = Array.isArray(raw.identities) ? raw.identities : [];
-      base.scorecard = Array.isArray(raw.scorecard) ? raw.scorecard : [];
-      base.habits = (Array.isArray(raw.habits) ? raw.habits : []).map(h => ({
-        id: h.id || uid('hab'),
-        identityId: h.identityId || (base.identities[0]?.id || ''),
-        context: CONTEXT_TAGS.includes(h.context) ? h.context : 'Her Gün',
-        fullTitle: h.fullTitle || h.title || '',
-        microTitle: h.microTitle || h.twoMin || '',
-        trigger: h.trigger || '',
-        friction: h.friction || h.prep || ''
-      }));
-      base.badHabits = (Array.isArray(raw.badHabits) ? raw.badHabits : []).map(b => ({
-        id: b.id || uid('bad'),
-        title: b.title || '',
-        costNote: b.costNote || b.cost || '',
-        triggers: b.triggers || '',
-        alternative: b.alternative || b.alt || ''
-      }));
+      // Bilinmeyen üst seviye alanları koru
+      const state = { ...raw, ...base };
+      state.updatedAt = raw.updatedAt || Date.now();
 
-      // Yeni votes dizisi varsa doğrudan al; eski logs objesi varsa dönüştür
+      // 1) Kimlikler (Identities)
+      const rawIdentities = Array.isArray(raw.identities) ? raw.identities : [];
+      state.identities = rawIdentities.map(item => {
+        if (!item || typeof item !== 'object') return null;
+        return {
+          ...item,
+          id: item.id || uid('ident'),
+          name: String(item.name || item.title || '').trim(),
+          why: String(item.why || item.note || item.reason || item.desc || '').trim(),
+          color: item.color || 'emerald',
+          votes: Number(item.votes) || 0
+        };
+      }).filter(Boolean);
+
+      const defaultIdentityId = state.identities[0]?.id || '';
+
+      // 2) Skor Kartı (Scorecard)
+      const rawScorecard = Array.isArray(raw.scorecard) ? raw.scorecard : [];
+      const scExcluded = ['id','time','period','slot','timeOfDay','when','category','rating','type','score','sign','val','tag','createdAt','date'];
+      state.scorecard = rawScorecard.map(item => {
+        if (!item || typeof item !== 'object') return null;
+        let text = String(
+          item.text || item.behavior || item.name || item.title ||
+          item.routine || item.action || item.habit || item.desc ||
+          item.label || item.activity || ''
+        ).trim();
+        if (!text) {
+          text = findFallbackString(item, scExcluded);
+        }
+        const time = String(
+          item.time || item.period || item.slot || item.timeOfDay ||
+          item.when || item.part || item.category || 'Sabah'
+        ).trim() || 'Sabah';
+        const rating = normalizeRatingValue(
+          item.rating ?? item.type ?? item.score ?? item.sign ?? item.val ?? item.tag ?? '='
+        );
+        const note = String(item.note || item.reason || item.description || '').trim();
+
+        return {
+          ...item,
+          id: item.id || uid('sc'),
+          text,
+          time,
+          rating,
+          note
+        };
+      }).filter(Boolean);
+
+      // 3) Kötü Alışkanlıklar (Bad Habits)
+      const rawBadHabits = Array.isArray(raw.badHabits) ? raw.badHabits : [];
+      const badExcluded = ['id','cost','costNote','note','triggers','trigger','alt','alternative','altAction','replacement','createdAt'];
+      state.badHabits = rawBadHabits.map(item => {
+        if (!item || typeof item !== 'object') return null;
+        let name = String(
+          item.name || item.title || item.behavior || item.habit || item.text || item.label || ''
+        ).trim();
+        if (!name) {
+          name = findFallbackString(item, badExcluded);
+        }
+        const cost = String(
+          item.cost || item.costNote || item.note || item.why || item.reason || item.impact || ''
+        ).trim();
+        let triggers = '';
+        if (Array.isArray(item.triggers)) {
+          triggers = item.triggers.map(t => String(t).trim()).filter(Boolean).join(', ');
+        } else {
+          triggers = String(
+            item.triggers || item.trigger || item.knownTriggers || item.cues || ''
+          ).trim();
+        }
+        const alt = String(
+          item.alt || item.alternative || item.altAction || item.replacement || item.physicalAction || item.action || ''
+        ).trim();
+
+        return {
+          ...item,
+          id: item.id || uid('bad'),
+          name,
+          cost,
+          triggers,
+          alt
+        };
+      }).filter(Boolean);
+
+      // 4) İyi Alışkanlıklar (Good Habits)
+      const rawHabits = Array.isArray(raw.habits) ? raw.habits : [];
+      state.habits = rawHabits.map(item => {
+        if (!item || typeof item !== 'object') return null;
+        return {
+          ...item,
+          id: item.id || uid('hab'),
+          identityId: item.identityId || defaultIdentityId,
+          context: CONTEXT_TAGS.includes(item.context) ? item.context : 'Her Gün',
+          name: String(item.name || item.title || item.full || item.fullVersion || item.fullTitle || '').trim(),
+          twoMin: String(item.twoMin || item.micro || item.microTitle || item.minVersion || item.mini || '').trim(),
+          trigger: String(item.trigger || item.cue || item.anchor || item.stack || '').trim(),
+          friction: String(item.friction || item.prep || item.preparation || item.env || '').trim()
+        };
+      }).filter(Boolean);
+
+      // 5) Oylar (Votes) — hem yeni votes dizisini hem eski logs objesini destekler
+      const habitMap = {};
+      state.habits.forEach(h => { habitMap[h.id] = h; });
+
       if (Array.isArray(raw.votes)) {
-        base.votes = raw.votes;
+        state.votes = raw.votes.map(v => ({
+          ...v,
+          id: v.id || uid('vot'),
+          date: v.date || getDateKey(0),
+          habitId: v.habitId || '',
+          identityId: v.identityId || habitMap[v.habitId]?.identityId || '',
+          mode: (v.mode === 'twoMin' || v.mode === 'micro') ? 'twoMin' : 'full',
+          ts: v.ts || Date.now()
+        }));
       } else if (raw.logs && typeof raw.logs === 'object') {
-        const habitMap = {};
-        base.habits.forEach(h => { habitMap[h.id] = h; });
+        state.votes = [];
         Object.entries(raw.logs).forEach(([dateKey, dayObj]) => {
           if (!dayObj || typeof dayObj !== 'object') return;
           Object.entries(dayObj).forEach(([hId, entry]) => {
             if (entry && entry.done) {
-              base.votes.push({
+              state.votes.push({
                 id: uid('vot'),
                 date: dateKey,
                 habitId: hId,
                 identityId: habitMap[hId]?.identityId || '',
-                mode: entry.mode === 'micro' ? 'micro' : 'full',
+                mode: (entry.mode === 'twoMin' || entry.mode === 'micro') ? 'twoMin' : 'full',
                 ts: entry.ts || Date.now()
               });
             }
           });
         });
+      } else {
+        state.votes = [];
       }
 
-      // Cravings / urges dönüşümü
-      if (Array.isArray(raw.cravings)) {
-        base.cravings = raw.cravings;
-      } else if (Array.isArray(raw.urges)) {
-        base.cravings = raw.urges.map(u => ({
+      // 6) İstek / Dürtü Kayıtları (Cravings / Urges)
+      const rawCravings = Array.isArray(raw.cravings)
+        ? raw.cravings
+        : (Array.isArray(raw.urges) ? raw.urges : []);
+      state.cravings = rawCravings.map(u => {
+        const isResisted = typeof u.resisted === 'boolean'
+          ? u.resisted
+          : (u.outcome === 'resisted');
+        return {
+          ...u,
           id: u.id || uid('crv'),
           date: u.date || getDateKey(0),
           badHabitId: u.badHabitId || '',
-          badHabitTitle: u.badHabitTitle || u.label || 'Genel İstek',
-          outcome: u.outcome === 'resisted' ? 'resisted' : 'slipped',
-          emotion: u.emotion || '',
-          location: u.location || u.place || u.where || '',
-          time: u.time || '',
+          badHabitTitle: String(u.badHabitTitle || u.badHabitName || u.label || 'Genel İstek').trim(),
+          resisted: isResisted,
+          emotion: String(u.emotion || '').trim(),
+          location: String(u.location || u.place || u.where || '').trim(),
+          time: String(u.time || '').trim(),
           ts: u.ts || Date.now()
-        }));
-      }
+        };
+      });
 
-      // Özdeğer / İrade Puanı
+      // 7) Bağımsız Özdeğer / İrade Puanı
       if (typeof raw.willpowerScore === 'number') {
-        base.willpowerScore = raw.willpowerScore;
+        state.willpowerScore = raw.willpowerScore;
       } else if (typeof raw.willpowerVotes === 'number') {
-        base.willpowerScore = raw.willpowerVotes;
+        state.willpowerScore = raw.willpowerVotes;
       } else {
-        base.willpowerScore = base.cravings.filter(c => c.outcome === 'resisted').length;
+        state.willpowerScore = state.cravings.filter(c => c.resisted).length;
       }
 
-      base.reviews = Array.isArray(raw.reviews) ? raw.reviews : [];
-      return base;
+      // 8) Pazar İncelemeleri (Reviews)
+      state.reviews = Array.isArray(raw.reviews) ? raw.reviews : [];
+
+      return state;
     }
 
-    // Yerel depolamadan yükle (eski anahtarlar varsa otomatik göç et)
     function loadLocalData() {
       try {
-        const current = localStorage.getItem(DATA_KEY);
-        if (current) return migrateData(JSON.parse(current));
-        for (const k of LEGACY_KEYS) {
+        const primary = localStorage.getItem(DATA_KEY);
+        if (primary) return normalizeState(JSON.parse(primary));
+        for (const k of LEGACY_DATA_KEYS) {
           const old = localStorage.getItem(k);
           if (old) {
-            const migrated = migrateData(JSON.parse(old));
-            localStorage.setItem(DATA_KEY, JSON.stringify(migrated));
-            return migrated;
+            const normalized = normalizeState(JSON.parse(old));
+            localStorage.setItem(DATA_KEY, JSON.stringify(normalized));
+            return normalized;
           }
         }
       } catch (err) {
         console.error('Yerel veri okunamadı:', err);
       }
-      return createEmptyData();
+      return createEmptyState();
     }
 
     function loadSyncConfig() {
       try {
-        const raw = localStorage.getItem(SYNC_KEY);
-        if (raw) return JSON.parse(raw);
+        const primary = localStorage.getItem(SYNC_KEY);
+        if (primary) return JSON.parse(primary);
+        for (const k of LEGACY_SYNC_KEYS) {
+          const old = localStorage.getItem(k);
+          if (old) {
+            const parsed = JSON.parse(old);
+            localStorage.setItem(SYNC_KEY, JSON.stringify(parsed));
+            return parsed;
+          }
+        }
       } catch (err) {
         console.error('Sync ayarları okunamadı:', err);
       }
@@ -307,7 +444,7 @@
     }
 
     // =========================================================================
-    // 2. UYGULAMA DURUMU (STATE)
+    // 3. UYGULAMA DURUMU (STATE)
     // =========================================================================
     let appData = loadLocalData();
     let syncCfg = loadSyncConfig();
@@ -343,7 +480,7 @@
     let syncDebounceTimer = null;
 
     // =========================================================================
-    // 3. YARDIMCI FONKSİYONLAR & SONSUZ SEVİYE FORMÜLÜ
+    // 4. YARDIMCI FONKSİYONLAR & SONSUZ SEVİYE FORMÜLÜ
     // =========================================================================
     function uid(prefix = 'id') {
       return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -372,20 +509,26 @@
     }
 
     // Sonsuz Dinamik Seviye Formülü:
-    // Seviye n için gereken toplam oy = 5 * n * (n + 1) / 2
-    // L1=5, L2=15, L3=30, L4=50, L5=75, L6=105 ...
-    function votesForLevel(n) {
-      return (5 * n * (n + 1)) / 2;
+    // threshold(L) = 5 * L * (L + 1) / 2  -> L1=5, L2=15, L3=30, L4=50, L5=75...
+    function thresholdForLevel(L) {
+      return (5 * L * (L + 1)) / 2;
+    }
+
+    function getIdentityVotes(identityId) {
+      const ident = (appData.identities || []).find(i => i.id === identityId);
+      const fromArray = (appData.votes || []).filter(v => v.identityId === identityId).length;
+      const storedVotes = ident ? (Number(ident.votes) || 0) : 0;
+      return Math.max(fromArray, storedVotes);
     }
 
     function getIdentityLevelInfo(totalVotes, identityName) {
       const safeName = identityName || 'Kimlik';
       let level = 0;
-      while (totalVotes >= votesForLevel(level + 1)) {
+      while (totalVotes >= thresholdForLevel(level + 1)) {
         level++;
       }
-      const prevThreshold = level === 0 ? 0 : votesForLevel(level);
-      const nextThreshold = votesForLevel(level + 1);
+      const prevThreshold = level === 0 ? 0 : thresholdForLevel(level);
+      const nextThreshold = thresholdForLevel(level + 1);
       const inLevelVotes = totalVotes - prevThreshold;
       const neededForNext = nextThreshold - prevThreshold;
       const progressPct = Math.min(100, Math.round((inLevelVotes / neededForNext) * 100));
@@ -401,10 +544,6 @@
         currentTitle: level === 0 ? `Başlangıç ${safeName}` : `${level}. Seviye ${safeName}`,
         nextTitle: `${level + 1}. Seviye ${safeName}`
       };
-    }
-
-    function getIdentityVotes(identityId) {
-      return (appData.votes || []).filter(v => v.identityId === identityId).length;
     }
 
     function getTodayVotes() {
@@ -443,7 +582,6 @@
       }, 3200);
     }
 
-    // Veriyi kaydet ve Gist yapılandırılmışsa arka planda senkronize et
     function commitData(skipAutoSync = false) {
       appData.updatedAt = Date.now();
       try {
@@ -460,7 +598,7 @@
     }
 
     // =========================================================================
-    // 4. HAFTALIK (SON 7 GÜN) İSTATİSTİK HESAPLAMA (PAZAR İNCELEMESİ)
+    // 5. HAFTALIK (SON 7 GÜN) İSTATİSTİK HESAPLAMA (PAZAR İNCELEMESİ)
     // =========================================================================
     function getWeeklyStats() {
       const last7Keys = new Set();
@@ -474,26 +612,24 @@
         ? `${startD.getDate()}–${endD.toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' })}`
         : `${startD.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' })} – ${endD.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' })}`;
 
-      // 1) Haftalık Oy Dağılımı (Tam vs 2 Dakika)
       const recentVotes = (appData.votes || []).filter(v => last7Keys.has(v.date));
       const totalVotes = recentVotes.length;
-      const microVotes = recentVotes.filter(v => v.mode === 'micro').length;
-      const fullVotes = totalVotes - microVotes;
+      const twoMinVotes = recentVotes.filter(v => v.mode === 'twoMin' || v.mode === 'micro').length;
+      const fullVotes = totalVotes - twoMinVotes;
       const fullPct = totalVotes > 0 ? Math.round((fullVotes / totalVotes) * 100) : 0;
-      const microPct = totalVotes > 0 ? 100 - fullPct : 0;
+      const twoMinPct = totalVotes > 0 ? 100 - fullPct : 0;
 
-      // 2) İrade / Direnç Özeti
       const recentCravings = (appData.cravings || []).filter(c => last7Keys.has(c.date));
       const totalCravings = recentCravings.length;
-      const resistedCravings = recentCravings.filter(c => c.outcome === 'resisted').length;
-      const slippedList = recentCravings.filter(c => c.outcome === 'slipped');
+      const resistedCravings = recentCravings.filter(c => c.resisted).length;
+      const slippedList = recentCravings.filter(c => !c.resisted);
       const resistRate = totalCravings > 0 ? Math.round((resistedCravings / totalCravings) * 100) : 0;
 
       const getTopValue = (items) => {
         const counts = {};
         items.forEach(val => {
           const clean = (val || '').trim();
-          if (!clean) return;
+          if (!clean || clean === 'Belirtilmedi') return;
           counts[clean] = (counts[clean] || 0) + 1;
         });
         const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]);
@@ -503,7 +639,6 @@
       const topEmotion = getTopValue(slippedList.map(c => c.emotion));
       const topLocation = getTopValue(slippedList.map(c => c.location));
 
-      // 3) Kimlik İlerlemesi (Son 7 günde kazanılan oy & seviye atlama kontrolü)
       const weeklyByIdentity = {};
       recentVotes.forEach(v => {
         if (v.identityId) {
@@ -532,9 +667,9 @@
         dateRange,
         totalVotes,
         fullVotes,
-        microVotes,
+        twoMinVotes,
         fullPct,
-        microPct,
+        twoMinPct,
         totalCravings,
         resistedCravings,
         resistRate,
@@ -545,15 +680,15 @@
     }
 
     // =========================================================================
-    // 5. İKONLAR VE NAVİGASYON
+    // 6. NAVİGASYON
     // =========================================================================
     const NAV_ITEMS = [
-      { id: 'today',    label: 'Bugün',     short: 'Bugün',   icon: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 12l2 2 4-4"/></svg>' },
-      { id: 'friction', label: 'İstek Geldi', short: 'İstek', icon: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>' },
-      { id: 'patterns', label: 'Desenler',  short: 'Desen',   icon: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 14l4-4 3 3 5-6"/></svg>' },
-      { id: 'review',   label: 'Pazar İncelemesi', short: 'Pazar', icon: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>' },
-      { id: 'setup',    label: 'Kurulum',   short: 'Kurulum', icon: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>' },
-      { id: 'sync',     label: 'Senkronizasyon', short: 'Gist', icon: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>' }
+      { id: 'today',    label: 'Bugün',            short: 'Bugün',   icon: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 12l2 2 4-4"/></svg>' },
+      { id: 'friction', label: 'İstek Geldi',      short: 'İstek',   icon: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>' },
+      { id: 'patterns', label: 'Desenler',         short: 'Desen',   icon: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 14l4-4 3 3 5-6"/></svg>' },
+      { id: 'review',   label: 'Pazar İncelemesi', short: 'Pazar',   icon: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>' },
+      { id: 'setup',    label: 'Kurulum',          short: 'Kurulum', icon: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>' },
+      { id: 'sync',     label: 'Senkronizasyon',   short: 'Gist',    icon: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>' }
     ];
 
     function navigate(viewId) {
@@ -622,7 +757,7 @@
     }
 
     // =========================================================================
-    // 6. GÖRÜNÜM 1: BUGÜN (ANA EKRAN)
+    // 7. GÖRÜNÜM 1: BUGÜN (ANA EKRAN)
     // =========================================================================
     function toggleLowEnergyMode() {
       lowEnergyMode = !lowEnergyMode;
@@ -646,17 +781,17 @@
 
       const today = getDateKey(0);
       const existingIndex = (appData.votes || []).findIndex(v => v.date === today && v.habitId === habitId);
+      const identity = (appData.identities || []).find(i => i.id === habit.identityId);
 
       if (existingIndex >= 0) {
         appData.votes.splice(existingIndex, 1);
+        if (identity && identity.votes > 0) identity.votes = Math.max(0, identity.votes - 1);
         commitData();
         showToast('Bugünkü oy geri alındı.');
         render();
         return;
       }
 
-      // Seviye atlama kontrolü için önceki seviye
-      const identity = (appData.identities || []).find(i => i.id === habit.identityId);
       const prevVotes = identity ? getIdentityVotes(identity.id) : 0;
       const prevLevel = identity ? getIdentityLevelInfo(prevVotes, identity.name).level : 0;
 
@@ -665,14 +800,17 @@
         date: today,
         habitId: habit.id,
         identityId: habit.identityId,
-        mode: lowEnergyMode ? 'micro' : 'full',
+        mode: lowEnergyMode ? 'twoMin' : 'full',
         ts: Date.now()
       });
+      if (identity) {
+        identity.votes = prevVotes + 1;
+      }
 
       commitData();
 
       if (identity) {
-        const newInfo = getIdentityLevelInfo(prevVotes + 1, identity.name);
+        const newInfo = getIdentityLevelInfo(identity.votes, identity.name);
         if (newInfo.level > prevLevel) {
           showToast(`Tebrikler! Artık "${newInfo.currentTitle}" seviyesindesin.`, 'emerald');
         } else {
@@ -690,7 +828,6 @@
       const identities = appData.identities || [];
       const habits = appData.habits || [];
 
-      // Geçerli kimlik sekmesi silindiyse 'all'a dön
       if (activeIdentityTab !== 'all' && !identities.some(i => i.id === activeIdentityTab)) {
         activeIdentityTab = 'all';
       }
@@ -699,7 +836,6 @@
         ? null
         : identities.find(i => i.id === activeIdentityTab);
 
-      // Filtrelenmiş alışkanlıklar
       const filteredHabits = habits.filter(h => {
         const matchIdentity = activeIdentityTab === 'all' || h.identityId === activeIdentityTab;
         const matchContext = activeContextFilter === 'Tümü' || h.context === activeContextFilter;
@@ -708,7 +844,6 @@
 
       const todayLabel = new Date().toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long' });
 
-      // Kimlik Kartları Bölümü
       let identitySectionHtml = '';
       if (identities.length === 0) {
         identitySectionHtml = `
@@ -743,9 +878,9 @@
               <div class="h-full ${accent.bg} transition-all duration-500" style="width:${lvl.progressPct}%"></div>
             </div>
 
-            ${selectedIdentity.note ? `
+            ${selectedIdentity.why ? `
               <div class="p-3.5 rounded-xl surface-elevated text-xs text-zinc-200 leading-relaxed italic">
-                "${escapeHtml(selectedIdentity.note)}"
+                "${escapeHtml(selectedIdentity.why)}"
               </div>
             ` : ''}
           </div>
@@ -777,13 +912,12 @@
         `;
       }
 
-      // Alışkanlık Kartları
       const habitsHtml = filteredHabits.map(h => {
         const doneVote = findTodayVoteForHabit(h.id);
         const isDone = Boolean(doneVote);
         const ident = identities.find(i => i.id === h.identityId);
         const accent = getAccent(ident?.color);
-        const displayTitle = lowEnergyMode && h.microTitle ? h.microTitle : h.fullTitle;
+        const displayTitle = lowEnergyMode && h.twoMin ? h.twoMin : h.name;
 
         return `
           <div class="surface-card rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${isDone ? 'border-emerald-500/35 bg-emerald-500/[0.04]' : ''}">
@@ -804,7 +938,7 @@
                 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30'
                 : 'bg-emerald-600 hover:bg-emerald-500 text-white'}"
             >
-              ${isDone ? `✓ Oy Verildi (${doneVote.mode === 'micro' ? '2 Dk' : 'Tam'})` : '+1 Oy Ver'}
+              ${isDone ? `✓ Oy Verildi (${doneVote.mode === 'twoMin' ? '2 Dk' : 'Tam'})` : '+1 Oy Ver'}
             </button>
           </div>
         `;
@@ -812,7 +946,6 @@
 
       return `
         <div class="space-y-6">
-          <!-- Üst Başlık ve 2 Dakika Modu -->
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div class="text-[11px] uppercase tracking-wider text-muted font-medium">${escapeHtml(todayLabel)}</div>
@@ -838,7 +971,7 @@
               <div class="text-2xl font-bold text-emerald-400 mt-1">${todayVotesCount}</div>
             </div>
             <div class="surface-card rounded-2xl p-4">
-              <div class="text-[11px] text-muted font-medium">Özdeğer / İrade Puanı</div>
+              <div class="text-[11px] text-muted font-medium">Özdeğer / İrade</div>
               <div class="text-2xl font-bold text-amber-400 mt-1">${appData.willpowerScore || 0}</div>
             </div>
           </div>
@@ -876,7 +1009,6 @@
               }).join('')}
             </div>
 
-            <!-- Alışkanlık Listesi -->
             <div class="space-y-2.5">
               ${habitsHtml || `
                 <div class="surface-card rounded-2xl p-6 text-center text-xs text-muted">
@@ -890,7 +1022,7 @@
     }
 
     // =========================================================================
-    // 7. GÖRÜNÜM 2: İSTEK GELDİ (5 DK BİLİNÇLİ GECİKTİRME SAYACI)
+    // 8. GÖRÜNÜM 2: İSTEK GELDİ (5 DK BİLİNÇLİ GECİKTİRME SAYACI)
     // =========================================================================
     function selectBadHabit(id) {
       selectedBadHabitId = id;
@@ -940,8 +1072,8 @@
         id: uid('crv'),
         date: getDateKey(0),
         badHabitId: bad?.id || '',
-        badHabitTitle: bad?.title || 'Genel İstek',
-        outcome: 'resisted',
+        badHabitTitle: bad?.name || 'Genel İstek',
+        resisted: true,
         emotion: '',
         location: '',
         time: '',
@@ -978,8 +1110,8 @@
         id: uid('crv'),
         date: getDateKey(0),
         badHabitId: bad?.id || '',
-        badHabitTitle: bad?.title || 'Genel İstek',
-        outcome: 'slipped',
+        badHabitTitle: bad?.name || 'Genel İstek',
+        resisted: false,
         emotion,
         location,
         time,
@@ -1001,7 +1133,6 @@
       }
       const currentBad = badHabits.find(b => b.id === selectedBadHabitId) || null;
 
-      // Seçili kötü alışkanlığın kayıtlı tetikleyicilerini öneri chip'lerine böl
       const savedTriggerChips = currentBad && currentBad.triggers
         ? currentBad.triggers.split(/[,;\n]+/).map(s => s.trim()).filter(Boolean).slice(0, 6)
         : [];
@@ -1013,14 +1144,13 @@
             <p class="text-xs text-muted mt-1">Dürtü ile tepki arasına 5 dakikalık bilinçli bir boşluk koy.</p>
           </div>
 
-          <!-- Kötü Alışkanlık Seçimi -->
           <div class="surface-card rounded-2xl p-4 space-y-3">
             <label class="block text-[11px] font-semibold uppercase tracking-wider text-muted">Hangi istek geldi?</label>
             ${badHabits.length > 0 ? `
               <div class="flex flex-wrap gap-2">
                 ${badHabits.map(b => `
                   <button type="button" onclick="selectBadHabit('${b.id}')" class="px-3.5 py-2 rounded-xl text-xs font-medium transition-colors ${selectedBadHabitId === b.id ? 'bg-rose-500/20 text-rose-200 border border-rose-500/40' : 'surface-elevated text-muted hover:text-zinc-200'}">
-                    ${escapeHtml(b.title)}
+                    ${escapeHtml(b.name || 'İsimsiz Kötü Alışkanlık')}
                   </button>
                 `).join('')}
               </div>
@@ -1032,16 +1162,16 @@
 
             ${currentBad ? `
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                ${currentBad.costNote ? `
+                ${currentBad.cost ? `
                   <div class="p-3.5 rounded-xl bg-rose-500/[0.07] border border-rose-500/20 space-y-1">
                     <div class="text-[10px] font-semibold uppercase tracking-wider text-rose-300">Kendi Maliyet Notun</div>
-                    <p class="text-xs text-zinc-200 leading-relaxed">"${escapeHtml(currentBad.costNote)}"</p>
+                    <p class="text-xs text-zinc-200 leading-relaxed">"${escapeHtml(currentBad.cost)}"</p>
                   </div>
                 ` : ''}
-                ${currentBad.alternative ? `
+                ${currentBad.alt ? `
                   <div class="p-3.5 rounded-xl bg-emerald-500/[0.07] border border-emerald-500/20 space-y-1">
                     <div class="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">Alternatif Fiziksel Aksiyon</div>
-                    <p class="text-xs text-zinc-200 leading-relaxed">${escapeHtml(currentBad.alternative)}</p>
+                    <p class="text-xs text-zinc-200 leading-relaxed">${escapeHtml(currentBad.alt)}</p>
                   </div>
                 ` : ''}
               </div>
@@ -1066,15 +1196,14 @@
 
             <div class="w-full pt-4 border-t border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button type="button" onclick="handleCravingResisted()" class="px-4 py-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-semibold">
-                İsteği Yendim (+1 Özdeğer / İrade)
+                İsteği Yendim (+1 Özdeğer)
               </button>
               <button type="button" onclick="openSlipForm()" class="px-4 py-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-semibold">
-                Yenemedim (Desene Kaydet)
+                Yine de Yaptım (Desen Kaydet)
               </button>
             </div>
           </div>
 
-          <!-- Yenemedim -> Esnek Tetikleyici Kayıt Formu -->
           ${showSlipForm ? `
             <form onsubmit="handleSaveSlip(event)" class="surface-card rounded-2xl p-5 space-y-4 border-amber-500/30">
               <div>
@@ -1095,7 +1224,6 @@
                 </div>
               ` : ''}
 
-              <!-- Duygu -->
               <div class="space-y-1.5">
                 <label class="block text-xs font-semibold">Duygu / İçsel Durum</label>
                 <div class="flex flex-wrap gap-1.5 mb-1.5">
@@ -1106,7 +1234,6 @@
                 <input id="slip-emotion" type="text" value="${escapeHtml(slipDraft.emotion)}" placeholder="Veya kendi duygunu yaz..." class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-amber-500" />
               </div>
 
-              <!-- Mekan -->
               <div class="space-y-1.5">
                 <label class="block text-xs font-semibold">Mekan</label>
                 <div class="flex flex-wrap gap-1.5 mb-1.5">
@@ -1117,7 +1244,6 @@
                 <input id="slip-location" type="text" value="${escapeHtml(slipDraft.location)}" placeholder="Neredeydin?" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-amber-500" />
               </div>
 
-              <!-- Zaman -->
               <div class="space-y-1.5">
                 <label class="block text-xs font-semibold">Zaman</label>
                 <div class="flex flex-wrap gap-1.5 mb-1.5">
@@ -1143,7 +1269,7 @@
     }
 
     // =========================================================================
-    // 8. GÖRÜNÜM 3: DESENLER (TETİKLEYİCİ & İRADE ANALİZİ)
+    // 9. GÖRÜNÜM 3: DESENLER (TETİKLEYİCİ & İRADE ANALİZİ)
     // =========================================================================
     function deleteCraving(id) {
       appData.cravings = (appData.cravings || []).filter(c => c.id !== id);
@@ -1155,8 +1281,8 @@
     function renderPatternsView() {
       const list = appData.cravings || [];
       const total = list.length;
-      const resisted = list.filter(c => c.outcome === 'resisted').length;
-      const slipped = list.filter(c => c.outcome === 'slipped');
+      const resisted = list.filter(c => c.resisted).length;
+      const slipped = list.filter(c => !c.resisted);
       const rate = total > 0 ? Math.round((resisted / total) * 100) : 0;
 
       const topFreq = (arr) => {
@@ -1181,7 +1307,6 @@
             <p class="text-xs text-muted mt-1">Dürtülerin hangi duygu, mekan ve zamanda geldiğini net olarak gör.</p>
           </div>
 
-          <!-- Özet Kartları -->
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div class="surface-card rounded-2xl p-4">
               <div class="text-[10px] uppercase tracking-wider text-muted font-semibold">Direnme Başarı Oranı</div>
@@ -1202,7 +1327,6 @@
             </div>
           </div>
 
-          <!-- Geçmiş Kayıtlar -->
           <div class="space-y-2.5">
             <h2 class="text-[11px] font-semibold uppercase tracking-wider text-muted px-1">Tüm İstek Kayıtları (${total})</h2>
             ${list.length === 0 ? `
@@ -1210,13 +1334,13 @@
                 Henüz kaydedilmiş bir dürtü veya desen yok. İstek Geldi sekmesini kullandıkça burada analiz oluşacak.
               </div>
             ` : list.map(c => {
-              const isResisted = c.outcome === 'resisted';
+              const isResisted = Boolean(c.resisted);
               return `
                 <div class="surface-card rounded-2xl p-4 flex items-start justify-between gap-3">
                   <div class="space-y-1.5 min-w-0">
                     <div class="flex items-center gap-2 flex-wrap">
                       <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold ${isResisted ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'}">
-                        ${isResisted ? 'Yendin (+1 İrade)' : 'Desene Kaydedildi'}
+                        ${isResisted ? 'Yendin (+1 Özdeğer)' : 'Desene Kaydedildi'}
                       </span>
                       <span class="text-xs font-semibold">${escapeHtml(c.badHabitTitle)}</span>
                       <span class="text-[10px] text-muted">${escapeHtml(c.date)}</span>
@@ -1239,7 +1363,7 @@
     }
 
     // =========================================================================
-    // 9. GÖRÜNÜM 4: PAZAR İNCELEMESİ (ATOMİK SİSTEM KALİBRASYONU)
+    // 10. GÖRÜNÜM 4: PAZAR İNCELEMESİ (ATOMİK SİSTEM KALİBRASYONU)
     // =========================================================================
     function toggleReviewAccordion(id) {
       expandedReviewId = expandedReviewId === id ? null : id;
@@ -1299,7 +1423,6 @@
 
         return `
           <div class="surface-card rounded-2xl overflow-hidden">
-            <!-- Kapalı Tek Satırlık Özet Başlık -->
             <button type="button" onclick="toggleReviewAccordion('${r.id}')" class="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.02] transition-colors">
               <div class="flex items-center gap-2.5 min-w-0 flex-wrap sm:flex-nowrap">
                 <span class="text-xs font-bold text-emerald-400 shrink-0">${escapeHtml(headerDate)}</span>
@@ -1311,7 +1434,6 @@
               </svg>
             </button>
 
-            <!-- Açık Detay Görünümü -->
             ${isOpen ? `
               <div class="px-4 pb-4 pt-3 border-t border-[var(--border-subtle)] space-y-4">
                 ${snap ? `
@@ -1320,12 +1442,12 @@
                       <div class="text-[10px] uppercase tracking-wider text-muted">Haftalık Oy Dağılımı</div>
                       <div class="text-sm font-bold">${snap.totalVotes} Oy</div>
                       <div class="text-[11px] text-muted">
-                        <span class="text-emerald-400">${snap.fullVotes ?? 0} Tam</span> • <span class="text-amber-400">${snap.microVotes ?? snap.microSaves ?? 0} (2 Dk)</span>
+                        <span class="text-emerald-400">${snap.fullVotes ?? 0} Tam</span> • <span class="text-amber-400">${snap.twoMinVotes ?? snap.microVotes ?? 0} (2 Dk)</span>
                       </div>
                     </div>
                     <div class="p-3 rounded-xl surface-elevated space-y-1">
                       <div class="text-[10px] uppercase tracking-wider text-muted">İrade / Direnç</div>
-                      <div class="text-sm font-bold text-emerald-400">${snap.resistedCravings ?? snap.resisted ?? 0} / ${snap.totalCravings ?? snap.totalUrges ?? 0} (%${snap.resistRate ?? 0})</div>
+                      <div class="text-sm font-bold text-emerald-400">${snap.resistedCravings ?? snap.resisted ?? 0} / ${snap.totalCravings ?? 0} (%${snap.resistRate ?? 0})</div>
                       <div class="text-[11px] text-muted truncate">
                         ${snap.topEmotion ? `Duygu: ${escapeHtml(snap.topEmotion.label)}` : 'Tetikleyici yok'}${snap.topLocation ? ` • ${escapeHtml(snap.topLocation.label)}` : ''}
                       </div>
@@ -1371,23 +1493,18 @@
 
       return `
         <div class="space-y-6">
-          <!-- Başlık -->
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <div class="flex items-center gap-2.5 flex-wrap">
-                <h1 class="text-2xl font-bold tracking-tight">Pazar İncelemesi</h1>
-                <span class="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold">
-                  Atomik Sistem Kalibrasyonu
-                </span>
-              </div>
-              <p class="text-xs text-muted mt-1">Son 7 günün otomatik özeti (${escapeHtml(s.dateRange)}) — kendini yargılama, sistemini kalibre et.</p>
+          <div>
+            <div class="flex items-center gap-2.5 flex-wrap">
+              <h1 class="text-2xl font-bold tracking-tight">Pazar İncelemesi</h1>
+              <span class="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold">
+                Atomik Sistem Kalibrasyonu
+              </span>
             </div>
+            <p class="text-xs text-muted mt-1">Son 7 günün otomatik özeti (${escapeHtml(s.dateRange)}) — kendini yargılama, sistemini kalibre et.</p>
           </div>
 
-          <!-- BÖLÜM A: OTOMATİK 7 GÜNLÜK VERİ ÖZETİ -->
           <div class="space-y-3">
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <!-- 1) Haftalık Oy Dağılımı -->
               <div class="surface-card rounded-2xl p-4 space-y-3">
                 <div class="flex items-center justify-between">
                   <span class="text-[11px] font-semibold uppercase tracking-wider text-muted">Haftalık Oy Dağılımı</span>
@@ -1395,7 +1512,7 @@
                 </div>
                 <div class="w-full h-2.5 rounded-full bg-white/10 overflow-hidden flex">
                   <div class="h-full bg-emerald-500 transition-all duration-500" style="width:${s.fullPct}%"></div>
-                  <div class="h-full bg-amber-400 transition-all duration-500" style="width:${s.microPct}%"></div>
+                  <div class="h-full bg-amber-400 transition-all duration-500" style="width:${s.twoMinPct}%"></div>
                 </div>
                 <div class="flex items-center justify-between text-[11px]">
                   <span class="flex items-center gap-1.5 text-emerald-400 font-medium">
@@ -1404,12 +1521,11 @@
                   </span>
                   <span class="flex items-center gap-1.5 text-amber-400 font-medium">
                     <span class="w-2 h-2 rounded-full bg-amber-400"></span>
-                    2 Dk Modu: ${s.microVotes} (%${s.microPct})
+                    2 Dk Modu: ${s.twoMinVotes} (%${s.twoMinPct})
                   </span>
                 </div>
               </div>
 
-              <!-- 2) İrade / Direnç Özeti -->
               <div class="surface-card rounded-2xl p-4 space-y-2.5">
                 <div class="flex items-center justify-between">
                   <span class="text-[11px] font-semibold uppercase tracking-wider text-muted">İrade / Direnç Özeti</span>
@@ -1429,7 +1545,6 @@
               </div>
             </div>
 
-            <!-- 3) Kimlik İlerlemesi -->
             <div class="surface-card rounded-2xl p-4 space-y-3">
               <div class="text-[11px] font-semibold uppercase tracking-wider text-muted">Kimlik İlerlemesi (Son 7 Gün)</div>
               ${s.identityProgress.length > 0 ? `
@@ -1454,13 +1569,10 @@
                     `;
                   }).join('')}
                 </div>
-              ` : `
-                <div class="text-xs text-muted">Henüz tanımlı kimlik yok.</div>
-              `}
+              ` : `<div class="text-xs text-muted">Henüz tanımlı kimlik yok.</div>`}
             </div>
           </div>
 
-          <!-- BÖLÜM B: 4 YASA ODAKLI SİSTEM AYAR SORULARI -->
           <form onsubmit="handleSaveReview(event)" class="surface-card rounded-2xl p-5 space-y-4">
             <div class="border-b border-[var(--border-subtle)] pb-3">
               <h2 class="text-sm font-bold">4 Yasa Odaklı Sistem Ayar Soruları</h2>
@@ -1496,7 +1608,6 @@
             </button>
           </form>
 
-          <!-- BÖLÜM C: AÇILIR-KAPANIR HAFTALIK RAPOR ARŞİVİ -->
           <div class="space-y-2.5">
             <h3 class="text-[11px] font-semibold uppercase tracking-wider text-muted px-1">Haftalık Rapor Arşivi (${reviews.length})</h3>
             ${archiveHtml || `
@@ -1510,7 +1621,7 @@
     }
 
     // =========================================================================
-    // 10. GÖRÜNÜM 5: KURULUM (KİMLİK, SKOR KARTI, İYİ & KÖTÜ ALIŞKANLIKLAR)
+    // 11. GÖRÜNÜM 5: KURULUM (KİMLİK, SKOR KARTI, İYİ & KÖTÜ ALIŞKANLIKLAR)
     // =========================================================================
     function setSetupTab(tab) {
       setupTab = tab;
@@ -1525,17 +1636,17 @@
     function handleSaveIdentity(e) {
       e.preventDefault();
       const name = document.getElementById('id-name').value.trim();
-      const note = document.getElementById('id-note').value.trim();
+      const why = document.getElementById('id-why').value.trim();
       const color = document.getElementById('id-color').value;
       if (!name) return;
 
       if (editingIdentityId) {
         const idx = appData.identities.findIndex(i => i.id === editingIdentityId);
-        if (idx >= 0) appData.identities[idx] = { ...appData.identities[idx], name, note, color };
+        if (idx >= 0) appData.identities[idx] = { ...appData.identities[idx], name, why, color };
         editingIdentityId = null;
         showToast('Kimlik güncellendi.', 'emerald');
       } else {
-        appData.identities.push({ id: uid('ident'), name, note, color });
+        appData.identities.push({ id: uid('ident'), name, why, color, votes: 0 });
         showToast(`"${name}" kimliği eklendi.`, 'emerald');
       }
       commitData();
@@ -1559,18 +1670,19 @@
     // --- Skor Kartı CRUD ---
     function handleSaveScorecard(e) {
       e.preventDefault();
-      const slot = document.getElementById('sc-slot').value;
-      const title = document.getElementById('sc-title').value.trim();
+      const time = document.getElementById('sc-time').value;
+      const text = document.getElementById('sc-text').value.trim();
       const rating = document.getElementById('sc-rating').value;
-      if (!title) return;
+      const note = document.getElementById('sc-note').value.trim();
+      if (!text) return;
 
       if (editingScorecardId) {
         const idx = appData.scorecard.findIndex(s => s.id === editingScorecardId);
-        if (idx >= 0) appData.scorecard[idx] = { ...appData.scorecard[idx], slot, title, rating };
+        if (idx >= 0) appData.scorecard[idx] = { ...appData.scorecard[idx], time, text, rating, note };
         editingScorecardId = null;
         showToast('Skor kartı güncellendi.', 'emerald');
       } else {
-        appData.scorecard.push({ id: uid('sc'), slot, title, rating });
+        appData.scorecard.push({ id: uid('sc'), time, text, rating, note });
         showToast('Skor kartına eklendi.', 'emerald');
       }
       commitData();
@@ -1596,21 +1708,21 @@
       e.preventDefault();
       const identityId = document.getElementById('hb-identity').value;
       const context = document.getElementById('hb-context').value;
-      const fullTitle = document.getElementById('hb-full').value.trim();
-      const microTitle = document.getElementById('hb-micro').value.trim();
+      const name = document.getElementById('hb-name').value.trim();
+      const twoMin = document.getElementById('hb-twomin').value.trim();
       const trigger = document.getElementById('hb-trigger').value.trim();
       const friction = document.getElementById('hb-friction').value.trim();
-      if (!fullTitle) return;
+      if (!name) return;
 
       if (editingHabitId) {
         const idx = appData.habits.findIndex(h => h.id === editingHabitId);
         if (idx >= 0) {
-          appData.habits[idx] = { ...appData.habits[idx], identityId, context, fullTitle, microTitle, trigger, friction };
+          appData.habits[idx] = { ...appData.habits[idx], identityId, context, name, twoMin, trigger, friction };
         }
         editingHabitId = null;
         showToast('Alışkanlık güncellendi.', 'emerald');
       } else {
-        appData.habits.push({ id: uid('hab'), identityId, context, fullTitle, microTitle, trigger, friction });
+        appData.habits.push({ id: uid('hab'), identityId, context, name, twoMin, trigger, friction });
         showToast('Yeni alışkanlık eklendi.', 'emerald');
       }
       commitData();
@@ -1634,21 +1746,21 @@
     // --- Kötü Alışkanlıklar CRUD ---
     function handleSaveBadHabit(e) {
       e.preventDefault();
-      const title = document.getElementById('bd-title').value.trim();
-      const costNote = document.getElementById('bd-cost').value.trim();
+      const name = document.getElementById('bd-name').value.trim();
+      const cost = document.getElementById('bd-cost').value.trim();
       const triggers = document.getElementById('bd-triggers').value.trim();
-      const alternative = document.getElementById('bd-alt').value.trim();
-      if (!title) return;
+      const alt = document.getElementById('bd-alt').value.trim();
+      if (!name) return;
 
       if (editingBadHabitId) {
         const idx = appData.badHabits.findIndex(b => b.id === editingBadHabitId);
         if (idx >= 0) {
-          appData.badHabits[idx] = { ...appData.badHabits[idx], title, costNote, triggers, alternative };
+          appData.badHabits[idx] = { ...appData.badHabits[idx], name, cost, triggers, alt };
         }
         editingBadHabitId = null;
         showToast('Kötü alışkanlık kartı güncellendi.', 'emerald');
       } else {
-        appData.badHabits.push({ id: uid('bad'), title, costNote, triggers, alternative });
+        appData.badHabits.push({ id: uid('bad'), name, cost, triggers, alt });
         showToast('Kötü alışkanlık kartı eklendi.', 'emerald');
       }
       commitData();
@@ -1699,7 +1811,7 @@
             </div>
             <div>
               <label class="block text-xs font-medium mb-1">Kendi Notun (Neden Önemli?)</label>
-              <textarea id="id-note" rows="2" placeholder="Zorlandığında seni ayağa kaldıracak gerçek sebebin..." class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-emerald-500 resize-none">${escapeHtml(ed?.note || '')}</textarea>
+              <textarea id="id-why" rows="2" placeholder="Zorlandığında seni ayağa kaldıracak gerçek sebebin..." class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-emerald-500 resize-none">${escapeHtml(ed?.why || '')}</textarea>
             </div>
             <div class="flex items-center gap-2">
               <button type="submit" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">${ed ? 'Güncelle' : 'Kimlik Ekle'}</button>
@@ -1714,12 +1826,12 @@
               return `
                 <div class="surface-card rounded-2xl p-4 flex items-start justify-between gap-3">
                   <div class="space-y-1 min-w-0">
-                    <div class="flex items-center gap-2">
+                    <div class="flex items-center gap-2 flex-wrap">
                       <span class="w-2.5 h-2.5 rounded-full ${accent.bg}"></span>
                       <span class="text-sm font-bold">${escapeHtml(i.name)}</span>
                       <span class="text-[11px] text-muted">(${escapeHtml(lvl.currentTitle)} • ${lvl.totalVotes} Oy)</span>
                     </div>
-                    ${i.note ? `<p class="text-xs text-muted">${escapeHtml(i.note)}</p>` : ''}
+                    ${i.why ? `<p class="text-xs text-muted">${escapeHtml(i.why)}</p>` : ''}
                   </div>
                   <div class="flex items-center gap-2 shrink-0">
                     <button type="button" onclick="editIdentity('${i.id}')" class="px-2.5 py-1 rounded-lg surface-elevated text-[11px] text-emerald-300 hover:opacity-80">Düzenle</button>
@@ -1732,19 +1844,23 @@
         `;
       } else if (setupTab === 'scorecard') {
         const ed = editingScorecardId ? appData.scorecard.find(s => s.id === editingScorecardId) : null;
+        const slotOptions = ed && ed.time && !SCORECARD_SLOTS.includes(ed.time)
+          ? [...SCORECARD_SLOTS, ed.time]
+          : SCORECARD_SLOTS;
+
         contentHtml = `
           <form onsubmit="handleSaveScorecard(event)" class="surface-card rounded-2xl p-5 space-y-4">
             <h2 class="text-sm font-bold">${ed ? 'Skor Kartı Kaydını Düzenle' : 'Mevcut Rutin Ekle'}</h2>
             <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div>
                 <label class="block text-xs font-medium mb-1">Zaman / Bağlam</label>
-                <select id="sc-slot" class="w-full px-3 py-2.5 rounded-xl surface-elevated text-xs">
-                  ${SCORECARD_SLOTS.map(sl => `<option value="${sl}" ${ed?.slot === sl ? 'selected' : ''}>${sl}</option>`).join('')}
+                <select id="sc-time" class="w-full px-3 py-2.5 rounded-xl surface-elevated text-xs">
+                  ${slotOptions.map(sl => `<option value="${escapeHtml(sl)}" ${ed?.time === sl ? 'selected' : ''}>${escapeHtml(sl)}</option>`).join('')}
                 </select>
               </div>
               <div class="sm:col-span-2">
                 <label class="block text-xs font-medium mb-1">Mevcut Davranış</label>
-                <input id="sc-title" required value="${escapeHtml(ed?.title || '')}" placeholder="Örn: Kahveyi termosa koymak" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-emerald-500" />
+                <input id="sc-text" required value="${escapeHtml(ed?.text || '')}" placeholder="Örn: Kahveyi termosa koymak" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-emerald-500" />
               </div>
               <div>
                 <label class="block text-xs font-medium mb-1">Etiket</label>
@@ -1754,6 +1870,10 @@
                   <option value="-" ${ed?.rating === '-' ? 'selected' : ''}>- (Kötü)</option>
                 </select>
               </div>
+            </div>
+            <div>
+              <label class="block text-xs font-medium mb-1">Kısa Not (Opsiyonel)</label>
+              <input id="sc-note" value="${escapeHtml(ed?.note || '')}" placeholder="Neden iyi, nötr veya kötü?" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-emerald-500" />
             </div>
             <div class="flex items-center gap-2">
               <button type="submit" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">${ed ? 'Güncelle' : 'Ekle'}</button>
@@ -1773,8 +1893,8 @@
                   <div class="flex items-center gap-2.5 min-w-0">
                     <span class="w-7 h-7 rounded-lg border flex items-center justify-center text-xs font-bold shrink-0 ${badge}">${escapeHtml(s.rating)}</span>
                     <div class="min-w-0">
-                      <div class="text-xs font-semibold truncate">${escapeHtml(s.title)}</div>
-                      <div class="text-[10px] text-muted">${escapeHtml(s.slot)}</div>
+                      <div class="text-xs font-semibold truncate">${escapeHtml(s.text || '(İsimsiz Kayıt)')}</div>
+                      <div class="text-[10px] text-muted truncate">${escapeHtml(s.time)}${s.note ? ` • ${escapeHtml(s.note)}` : ''}</div>
                     </div>
                   </div>
                   <div class="flex items-center gap-2 shrink-0">
@@ -1809,11 +1929,11 @@
             </div>
             <div>
               <label class="block text-xs font-medium mb-1">Tam Versiyon (Hedef)</label>
-              <input id="hb-full" required value="${escapeHtml(ed?.fullTitle || '')}" placeholder="Örn: 1.5 saat telefon başka odadayken odak bloğu" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-emerald-500" />
+              <input id="hb-name" required value="${escapeHtml(ed?.name || '')}" placeholder="Örn: 1.5 saat telefon başka odadayken odak bloğu" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-emerald-500" />
             </div>
             <div>
               <label class="block text-xs font-medium mb-1">2 Dakikalık Mikro Versiyon</label>
-              <input id="hb-micro" value="${escapeHtml(ed?.microTitle || '')}" placeholder="Örn: Bilgisayarı açıp ders notunu 2 dakika oku" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-emerald-500" />
+              <input id="hb-twomin" value="${escapeHtml(ed?.twoMin || '')}" placeholder="Örn: Bilgisayarı açıp ders notunu 2 dakika oku" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-emerald-500" />
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -1838,12 +1958,13 @@
                 <div class="surface-card rounded-2xl p-4 flex items-start justify-between gap-3">
                   <div class="space-y-1 min-w-0">
                     <div class="flex items-center gap-2 flex-wrap">
-                      <span class="text-xs font-bold">${escapeHtml(h.fullTitle)}</span>
+                      <span class="text-xs font-bold">${escapeHtml(h.name)}</span>
                       ${ident ? `<span class="text-[10px] px-2 py-0.5 rounded-md surface-elevated text-emerald-300">${escapeHtml(ident.name)}</span>` : ''}
                       <span class="text-[10px] px-2 py-0.5 rounded-md surface-elevated text-muted">${escapeHtml(h.context)}</span>
                     </div>
-                    ${h.microTitle ? `<div class="text-[11px] text-amber-300/90">2 Dk: ${escapeHtml(h.microTitle)}</div>` : ''}
+                    ${h.twoMin ? `<div class="text-[11px] text-amber-300/90">2 Dk: ${escapeHtml(h.twoMin)}</div>` : ''}
                     ${h.trigger ? `<div class="text-[11px] text-muted">Tetikleyici: ${escapeHtml(h.trigger)}</div>` : ''}
+                    ${h.friction ? `<div class="text-[11px] text-muted">Hazırlık: ${escapeHtml(h.friction)}</div>` : ''}
                   </div>
                   <div class="flex items-center gap-2 shrink-0">
                     <button type="button" onclick="editHabit('${h.id}')" class="px-2.5 py-1 rounded-lg surface-elevated text-[11px] text-emerald-300">Düzenle</button>
@@ -1861,11 +1982,11 @@
             <h2 class="text-sm font-bold">${ed ? 'Kötü Alışkanlığı Düzenle' : 'Yeni Kötü Alışkanlık Kartı'}</h2>
             <div>
               <label class="block text-xs font-medium mb-1">Kırmak İstediğin Davranış</label>
-              <input id="bd-title" required value="${escapeHtml(ed?.title || '')}" placeholder="Örn: Gece yatakta Reels kaydırmak" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-rose-500" />
+              <input id="bd-name" required value="${escapeHtml(ed?.name || '')}" placeholder="Örn: Gece yatakta Reels kaydırmak" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-rose-500" />
             </div>
             <div>
               <label class="block text-xs font-medium mb-1">Kendi Maliyet Notun (Sayaçta görünür)</label>
-              <textarea id="bd-cost" rows="2" placeholder="Bu davranış senden ne götürüyor?" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-rose-500 resize-none">${escapeHtml(ed?.costNote || '')}</textarea>
+              <textarea id="bd-cost" rows="2" placeholder="Bu davranış senden ne götürüyor?" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-rose-500 resize-none">${escapeHtml(ed?.cost || '')}</textarea>
             </div>
             <div>
               <label class="block text-xs font-medium mb-1">Bilinen Tetikleyiciler (virgülle ayır)</label>
@@ -1873,7 +1994,7 @@
             </div>
             <div>
               <label class="block text-xs font-medium mb-1">Alternatif Fiziksel Aksiyon</label>
-              <input id="bd-alt" value="${escapeHtml(ed?.alternative || '')}" placeholder="Örn: Telefonu masaya bırak ve 10 derin nefes al" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-rose-500" />
+              <input id="bd-alt" value="${escapeHtml(ed?.alt || '')}" placeholder="Örn: Telefonu masaya bırak ve 10 derin nefes al" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-xs focus:outline-none focus:border-rose-500" />
             </div>
             <div class="flex items-center gap-2">
               <button type="submit" class="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold">${ed ? 'Güncelle' : 'Kart Ekle'}</button>
@@ -1885,10 +2006,10 @@
             ${appData.badHabits.map(b => `
               <div class="surface-card rounded-2xl p-4 flex items-start justify-between gap-3">
                 <div class="space-y-1 min-w-0">
-                  <div class="text-xs font-bold text-rose-300">${escapeHtml(b.title)}</div>
-                  ${b.costNote ? `<div class="text-[11px] text-zinc-300">"${escapeHtml(b.costNote)}"</div>` : ''}
+                  <div class="text-xs font-bold text-rose-300">${escapeHtml(b.name || '(İsimsiz Kötü Alışkanlık)')}</div>
+                  ${b.cost ? `<div class="text-[11px] text-zinc-300">"${escapeHtml(b.cost)}"</div>` : ''}
                   ${b.triggers ? `<div class="text-[11px] text-muted">Tetikleyiciler: ${escapeHtml(b.triggers)}</div>` : ''}
-                  ${b.alternative ? `<div class="text-[11px] text-emerald-300/90">Alternatif: ${escapeHtml(b.alternative)}</div>` : ''}
+                  ${b.alt ? `<div class="text-[11px] text-emerald-300/90">Alternatif: ${escapeHtml(b.alt)}</div>` : ''}
                 </div>
                 <div class="flex items-center gap-2 shrink-0">
                   <button type="button" onclick="editBadHabit('${b.id}')" class="px-2.5 py-1 rounded-lg surface-elevated text-[11px] text-emerald-300">Düzenle</button>
@@ -1921,7 +2042,7 @@
     }
 
     // =========================================================================
-    // 11. GÖRÜNÜM 6: SENKRONİZASYON (GITHUB GIST REST API)
+    // 12. GÖRÜNÜM 6: SENKRONİZASYON (GITHUB GIST & JSON YEDEKLEME)
     // =========================================================================
     function readSyncInputs() {
       const tokenEl = document.getElementById('sync-token');
@@ -2030,14 +2151,16 @@
         });
         if (!res.ok) throw new Error(`GitHub Hata Kodu: ${res.status}`);
         const json = await res.json();
-        const fileObj = json.files?.[GIST_FILENAME];
+        const fileObj = json.files?.[GIST_FILENAME] || Object.values(json.files || {})[0];
         if (!fileObj || !fileObj.content) throw new Error('Gist içinde veri dosyası bulunamadı.');
-        appData = migrateData(JSON.parse(fileObj.content));
+
+        // Çekilen JSON verisini hemen normalize et
+        appData = normalizeState(JSON.parse(fileObj.content));
         commitData(true);
         syncCfg.lastSync = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
         saveSyncConfig();
         syncStatus = 'ok';
-        syncMessage = `Veriler Gist'ten çekildi (${syncCfg.lastSync}).`;
+        syncMessage = `Veriler Gist'ten çekildi ve normalize edildi (${syncCfg.lastSync}).`;
         showToast("Veriler Gist'ten başarıyla çekildi!", 'emerald');
       } catch (err) {
         syncStatus = 'error';
@@ -2045,6 +2168,49 @@
         showToast("Gist'ten veri çekilemedi.", 'rose');
       }
       render();
+    }
+
+    function exportJsonBackup() {
+      try {
+        const blob = new Blob([JSON.stringify(appData, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `atomik-sistem-yedek-${getDateKey(0)}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast('JSON yedeği indirildi.', 'emerald');
+      } catch (err) {
+        showToast('Yedek indirilemedi.', 'rose');
+      }
+    }
+
+    function triggerJsonImport() {
+      const input = document.getElementById('json-import-input');
+      if (input) {
+        input.value = '';
+        input.click();
+      }
+    }
+
+    function handleImportJsonFile(e) {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result || '{}'));
+          appData = normalizeState(parsed);
+          commitData();
+          showToast('JSON yedeği başarıyla içe aktarıldı!', 'emerald');
+          render();
+        } catch (err) {
+          showToast('Geçersiz JSON dosyası.', 'rose');
+        }
+      };
+      reader.readAsText(file);
     }
 
     function renderSyncView() {
@@ -2089,12 +2255,28 @@
               </div>
             ` : ''}
           </div>
+
+          <!-- Yerel JSON Yedekleme -->
+          <div class="surface-card rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div class="text-xs font-bold">Yerel JSON Yedeği</div>
+              <div class="text-[11px] text-muted mt-0.5">İstersen tüm verilerini tek tıkla bilgisayarına indirip geri yükleyebilirsin.</div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <button type="button" onclick="exportJsonBackup()" class="px-3.5 py-2 rounded-xl surface-elevated hover:bg-white/[0.06] text-xs font-medium">
+                Dışa Aktar (.json)
+              </button>
+              <button type="button" onclick="triggerJsonImport()" class="px-3.5 py-2 rounded-xl surface-elevated hover:bg-white/[0.06] text-xs font-medium text-emerald-300">
+                İçe Aktar
+              </button>
+            </div>
+          </div>
         </div>
       `;
     }
 
     // =========================================================================
-    // 12. ANA RENDER DÖNGÜSÜ (KLAVYE KISAYOLU YOK)
+    // 13. ANA RENDER DÖNGÜSÜ (KLAVYE KISAYOLU YOK)
     // =========================================================================
     function render() {
       renderNavigation();
